@@ -1,0 +1,109 @@
+/**
+ * PUDO Admin Styles
+ */
+
+/* Admin Card Layout */
+.pudo-admin-card {
+  background: #fff;
+  border: 1px solid #ccd0d4;
+  border-radius: 4px;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+  margin-bottom: 20px;
+  padding: 15px;
+  position: relative;
+}
+
+.pudo-admin-card h2 {
+  margin-top: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eee;
+}
+
+/* Form Layout */
+.pudo-form-group {
+  margin-bottom: 15px;
+}
+
+.pudo-form-group label {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.pudo-form-group input,
+.pudo-form-group select,
+.pudo-form-group textarea {
+  width: 100%;
+  max-width: 400px;
+}
+
+.pudo-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 -10px;
+}
+
+.pudo-form-row .pudo-form-group {
+  flex: 1;
+  padding: 0 10px;
+  min-width: 200px;
+}
+
+.pudo-input-group {
+  display: flex;
+  max-width: 400px;
+}
+
+.pudo-input-group input {
+  flex: 1;
+  margin-right: 5px;
+}
+
+/* Results and Messages */
+.pudo-result {
+  margin-top: 15px;
+  padding: 12px 15px;
+  border-radius: 4px;
+  display: none;
+}
+
+.pudo-result:not(:empty) {
+  display: block;
+}
+
+.pudo-success {
+  background-color: #d4edda;
+  border: 1px solid #c3e6cb;
+  color: #155724;
+}
+
+.pudo-error {
+  background-color: #f8d7da;
+  border: 1px solid #f5c6cb;
+  color: #721c24;
+}
+
+/* Order Results Table */
+.pudo-orders-list {
+  margin-top: 15px;
+}
+
+.pudo-orders-list table {
+  width: 100%;
+}
+
+/* Required Field Indicator */
+label[for$='*:'] {
+  position: relative;
+}
+
+/* Responsive Adjustments */
+@media (max-width: 782px) {
+  .pudo-form-row {
+    display: block;
+  }
+
+  .pudo-form-row .pudo-form-group {
+    padding: 0;
+  }
+}
