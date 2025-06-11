@@ -528,7 +528,8 @@
 		]);
 
 		// Add individual PUDO points as shipping methods
-		$original_cost = ( $package['contents_cost'] >= 99 ) ? 0 : 8.00;
+		$rate_label = 'PUDO (3-5 Business Days)';
+		$rate_cost  = ( isset($package['contents_cost']) && $package['contents_cost'] >= 99 ) ? 0 : 8.00;
 
 		foreach ( $dealers as $index => $dealer ) {
 			$dealer_name     = isset( $dealer['name'] ) ? 'PUDO (' . $dealer['serial'] . '-' . $dealer['name'] . ')' : 'PUDO Point' . $index;
@@ -539,7 +540,7 @@
 			$dealer_open24S  = $dealer['open24S'];
 			$dealer_distance = $dealer['distance'];
 
-			$meta_data = serialize( [
+			$dealer_meta = [
 				"name"              => $dealer_name,
 				"phone"             => $dealer_Phone,
 				"address"           => $dealer_address,
@@ -552,22 +553,21 @@
 				"hours"             => $dealer_hours,
 				"open24S"           => $dealer_open24S,
 				"distance"          => $dealer_distance,
-			] );
+			];
 
 			try {
-				$rate = new WC_Shipping_Rate(
-					'pudopoint_' . $index,
-					'PUDO (3-5 Business Days)',
-					$original_cost,
-					array(),
-					'pudopoint'
-				);
+				// Create a unique rate ID
+				$rate_id  = 'pudopoint_' . $index;
+				$rate_obj   = new WC_Shipping_Rate($rate_id, $rate_label, $rate_cost, array(), 'pudopoint');
 
-				$rate->add_meta_data( 'description', $meta_data );
-				$rates['pudopoint_' . $index] = $rate;
+				// Store the meta data in the same way as the primary function does
+				$rate_obj->add_meta_data('description', serialize($dealer_meta));
+
+				// Add the rate to the list
+				$rates[$rate_id] = $rate_obj;
 				
 				$logger->debug('PUDO: Added shipping rate', [
-					'rate_id' => 'pudopoint_' . $index,
+					'rate_id' => $rate_id,
 					'dealer_name' => $dealer_name,
 					'distance' => $dealer_distance
 				]);
@@ -684,20 +684,24 @@
 					$dealers = [];
 					
 					if (empty($pudo_cache) || $pudo_cache['postcode'] !== $postcode) {
-						// Call API to find dealers
-						$dealers = woo_pudo_search_dealers($postcode);
-						
-						// Cache the results
+						// Fetch raw points from API
+						$points_response = woo_pudo_search_dealers($postcode);
+
+						// Always format the response so we consistently work with dealer arrays
+						$formatted      = pudo_format_points($points_response);
+						$dealers        = isset($formatted['dealers']) ? $formatted['dealers'] : [];
+
+						// Cache the FORMATTED dealers list only (avoid storing raw API response strings)
 						WC()->session->set('pudo_points_cache', [
 							'postcode' => $postcode,
-							'dealers' => $dealers
+							'dealers'  => $dealers
 						]);
 						
 						// Remember the last used postcode
 						WC()->session->set('pudo_postcode', $postcode);
 						
 						$logger->info('PUDO: Secondary check - found points for postcode', [
-							'count' => count($dealers),
+							'count'    => count($dealers),
 							'postcode' => $postcode
 						]);
 					} else {
@@ -735,29 +739,40 @@
 							$count = 0;
 							foreach ($filtered_dealers as $dealer) {
 								$label = $dealer['name'] . ' - ' . sprintf(__('%.1f miles away', 'woo-pudo'), $dealer['distance']);
+
+								// Build a user-friendly address string
+								$dealer_address = trim($dealer['address1'] . ' ' . $dealer['address2']) . ', ' . $dealer['city'] . ', ' . $dealer['province'] . ', ' . $dealer['postal_code'];
+
 								$dealer_meta = [
-									'name' => $dealer['name'],
-									'dealer_id' => $dealer['id'],
-									'description' => format_schedule($dealer['description']),
-									'address' => $dealer['address'],
-									'distance' => $dealer['distance'],
-									'postcode' => $dealer['postcode']
+									'name'               => $dealer['name'],
+									'phone'              => isset($dealer['phone']) ? $dealer['phone'] : '',
+									'address'            => $dealer_address,
+									'distance'           => $dealer['distance'],
+									'postcode'           => $dealer['postal_code'],
+									'hours'              => isset($dealer['hours']) ? $dealer['hours'] : '',
+									'open24S'            => isset($dealer['open24S']) ? $dealer['open24S'] : '',
+									'serial'             => isset($dealer['serial']) ? $dealer['serial'] : '',
+									'shipping_address'   => trim($dealer['address1'] . ', ' . $dealer['address2']),
+									'shipping_city'      => $dealer['city'],
+									'shipping_state'     => $dealer['province'],
+									'shipping_postcode'  => $dealer['postal_code'],
+									'shipping_country'   => $dealer['country']
 								];
 								
 								// Create a unique rate ID
-								$rate = [
-									'id' => 'pudopoint_' . $count,
-									'label' => $label,
-									'cost' => 0,
-									'calc_tax' => 'per_order',
-									'meta_data' => $dealer_meta
-								];
-								
-								// Add the rate
-								$rates['pudopoint_' . $count] = new WC_Shipping_Rate($rate['id'], $rate['label'], $rate['cost'], [], 'pudopoint', $rate['meta_data']);
+								$rate_id  = 'pudopoint_' . $count;
+								$rate_label = 'PUDO (3-5 Business Days)';
+								$rate_cost  = ( isset($package['contents_cost']) && $package['contents_cost'] >= 99 ) ? 0 : 8.00;
+								$rate_obj   = new WC_Shipping_Rate($rate_id, $rate_label, $rate_cost, array(), 'pudopoint');
+
+								// Store the meta data in the same way as the primary function does
+								$rate_obj->add_meta_data('description', serialize($dealer_meta));
+
+								// Add the rate to the list
+								$rates[$rate_id] = $rate_obj;
 								
 								$logger->debug('PUDO: Secondary check - added shipping rate', [
-									'rate_id' => $rate['id'],
+									'rate_id' => $rate_id,
 									'dealer_name' => $dealer['name'],
 									'distance' => $dealer['distance']
 								]);
