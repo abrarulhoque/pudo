@@ -540,15 +540,18 @@
 			$dealer_open24S  = $dealer['open24S'];
 			$dealer_distance = $dealer['distance'];
 
+			$country_code = pudo_normalize_country_code( $dealer['country'] );
+			$state_code   = pudo_normalize_state_code( $dealer['province'], $country_code );
+
 			$dealer_meta = [
 				"name"              => $dealer_name,
 				"phone"             => $dealer_Phone,
 				"address"           => $dealer_address,
 				"shipping_address"  => $dealer['address1'] . ', ' . $dealer['address2'],
 				"shipping_city"     => $dealer['city'],
-				"shipping_state"    => $dealer['province'],
+				"shipping_state"    => $state_code,
 				"shipping_postcode" => $dealer['postal_code'],
-				"shipping_country"  => $dealer['country'],
+				"shipping_country"  => $country_code,
 				"serial"            => $dealer_serial,
 				"hours"             => $dealer_hours,
 				"open24S"           => $dealer_open24S,
@@ -743,6 +746,9 @@
 								// Build a user-friendly address string
 								$dealer_address = trim($dealer['address1'] . ' ' . $dealer['address2']) . ', ' . $dealer['city'] . ', ' . $dealer['province'] . ', ' . $dealer['postal_code'];
 
+								$country_code = pudo_normalize_country_code( $dealer['country'] );
+								$state_code   = pudo_normalize_state_code( $dealer['province'], $country_code );
+
 								$dealer_meta = [
 									'name'               => $dealer['name'],
 									'phone'              => isset($dealer['phone']) ? $dealer['phone'] : '',
@@ -754,9 +760,9 @@
 									'serial'             => isset($dealer['serial']) ? $dealer['serial'] : '',
 									'shipping_address'   => trim($dealer['address1'] . ', ' . $dealer['address2']),
 									'shipping_city'      => $dealer['city'],
-									'shipping_state'     => $dealer['province'],
+									'shipping_state'     => $state_code,
 									'shipping_postcode'  => $dealer['postal_code'],
-									'shipping_country'   => $dealer['country']
+									'shipping_country'   => $country_code
 								];
 								
 								// Create a unique rate ID
@@ -896,9 +902,9 @@
 			if (  ! empty( $point_details ) ) {
 				$address  = $point_details['shipping_address'];
 				$city     = $point_details['shipping_city'];
-				$state    = $point_details['shipping_state'];
+				$state    = pudo_normalize_state_code( $point_details['shipping_state'], $point_details['shipping_country'] );
 				$postcode = $point_details['shipping_postcode'];
-				$country  = $point_details['shipping_country'];
+				$country  = pudo_normalize_country_code( $point_details['shipping_country'] );
 
 				//now set the address as shipping address
 				$order->set_shipping_company( $point_details['name'] );
@@ -1645,5 +1651,88 @@
 					});
 				</script>';
 			});
+		}
+	}
+
+	// When checkout updates (customer chooses a shipping method), if a PUDO method is chosen,
+	// move the WC()->customer shipping address to the selected PUDO point BEFORE taxes/totals are calculated.
+	add_action( 'woocommerce_checkout_update_order_review', 'pudo_apply_tax_address_for_pudo', 20, 1 );
+	function pudo_apply_tax_address_for_pudo( $posted_data ) {
+		// Parse posted string into an array
+		parse_str( $posted_data, $data );
+
+		$chosen = isset( $data['shipping_method'][0] ) ? wc_clean( $data['shipping_method'][0] ) : '';
+		if ( empty( $chosen ) ) {
+			return;
+		}
+
+		// If user switched away from PUDO, restore original address (if we changed it)
+		if ( strpos( $chosen, 'pudopoint' ) === false ) {
+			if ( WC()->session && WC()->session->get( 'pudo_tax_based_on_point' ) ) {
+				$orig = WC()->session->get( 'pudo_original_shipping' );
+				if ( is_array( $orig ) ) {
+					WC()->customer->set_shipping_address_1( $orig['address_1'] );
+					WC()->customer->set_shipping_address_2( $orig['address_2'] );
+					WC()->customer->set_shipping_city( $orig['city'] );
+					WC()->customer->set_shipping_state( $orig['state'] );
+					WC()->customer->set_shipping_postcode( $orig['postcode'] );
+					WC()->customer->set_shipping_country( $orig['country'] );
+					WC()->customer->save();
+				}
+				WC()->session->__unset( 'pudo_tax_based_on_point' );
+				WC()->session->__unset( 'pudo_original_shipping' );
+			}
+			return;
+		}
+
+		// PUDO selected – get the chosen rate's meta to retrieve the PUDO address
+		$packages = WC()->shipping()->get_packages();
+		if ( empty( $packages[0]['rates'][ $chosen ] ) ) {
+			return;
+		}
+
+		$rate      = $packages[0]['rates'][ $chosen ];
+		$meta_data = $rate->get_meta_data();
+		if ( empty( $meta_data['description'] ) ) {
+			return;
+		}
+
+		$point = @unserialize( $meta_data['description'] );
+		if ( ! is_array( $point ) ) {
+			return;
+		}
+
+		// Save original shipping once
+		if ( WC()->session && ! WC()->session->get( 'pudo_tax_based_on_point' ) ) {
+			WC()->session->set( 'pudo_original_shipping', array(
+				'address_1' => WC()->customer->get_shipping_address_1(),
+				'address_2' => WC()->customer->get_shipping_address_2(),
+				'city'      => WC()->customer->get_shipping_city(),
+				'state'     => WC()->customer->get_shipping_state(),
+				'postcode'  => WC()->customer->get_shipping_postcode(),
+				'country'   => WC()->customer->get_shipping_country(),
+			) );
+		}
+
+		// Normalize codes and move the session shipping address to the PUDO point
+		$country = pudo_normalize_country_code( $point['shipping_country'] );
+		$state   = pudo_normalize_state_code( $point['shipping_state'], $country );
+
+		WC()->customer->set_shipping_address_1( $point['shipping_address'] );
+		WC()->customer->set_shipping_address_2( '' );
+		WC()->customer->set_shipping_city( $point['shipping_city'] );
+		WC()->customer->set_shipping_state( $state );
+		WC()->customer->set_shipping_postcode( $point['shipping_postcode'] );
+		WC()->customer->set_shipping_country( $country );
+		WC()->customer->save();
+
+		if ( WC()->session ) {
+			WC()->session->set( 'pudo_tax_based_on_point', true );
+		}
+
+		// Recalculate so totals/taxes refresh using the pickup point
+		if ( WC()->cart ) {
+			WC()->cart->calculate_shipping();
+			WC()->cart->calculate_totals();
 		}
 	}

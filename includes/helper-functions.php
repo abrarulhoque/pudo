@@ -114,3 +114,69 @@ function pudo_fetch_logs_ajax_handler() {
         'logs' => $logs
     ]);
 }
+
+// --- Normalize country/state to WooCommerce ISO codes ---
+
+if ( ! function_exists( 'pudo_normalize_country_code' ) ) {
+	function pudo_normalize_country_code( $country ) {
+		$country = trim( (string) $country );
+		if ( $country === '' ) {
+			return '';
+		}
+		// already a 2-letter code
+		if ( strlen( $country ) === 2 ) {
+			return strtoupper( $country );
+		}
+		if ( class_exists( 'WC_Countries' ) ) {
+			$wc = new WC_Countries();
+			// flip to name=>code (case-insensitive)
+			$map = array_change_key_case( array_flip( $wc->get_countries() ), CASE_LOWER );
+			$k   = strtolower( $country );
+			if ( isset( $map[ $k ] ) ) {
+				return $map[ $k ];
+			}
+		}
+		// common fallbacks
+		$aliases = array(
+			'usa' => 'US',
+			'united states' => 'US',
+			'united states of america' => 'US',
+			'canada' => 'CA',
+		);
+		$k = strtolower( $country );
+		return isset( $aliases[ $k ] ) ? $aliases[ $k ] : strtoupper( substr( $country, 0, 2 ) );
+	}
+}
+
+if ( ! function_exists( 'pudo_normalize_state_code' ) ) {
+	function pudo_normalize_state_code( $state, $country ) {
+		$state   = trim( (string) $state );
+		if ( $state === '' ) {
+			return '';
+		}
+		$country = pudo_normalize_country_code( $country );
+		// looks like a short code already
+		if ( preg_match( '/^[A-Za-z]{2,3}$/', $state ) ) {
+			return strtoupper( $state );
+		}
+		if ( class_exists( 'WC_Countries' ) ) {
+			$wc     = new WC_Countries();
+			$states = $wc->get_states( $country );
+			if ( ! empty( $states ) ) {
+				// flip to name=>code (case-insensitive)
+				$map = array_change_key_case( array_flip( $states ), CASE_LOWER );
+				$k   = strtolower( $state );
+				if ( isset( $map[ $k ] ) ) {
+					return $map[ $k ];
+				}
+			}
+		}
+		// minimal fallbacks for common cases
+		$fallback = array(
+			'missouri' => 'MO', 'california' => 'CA', 'new york' => 'NY', 'texas' => 'TX',
+			'ontario' => 'ON', 'quebec' => 'QC',
+		);
+		$k = strtolower( $state );
+		return isset( $fallback[ $k ] ) ? $fallback[ $k ] : strtoupper( substr( $state, 0, 3 ) );
+	}
+}
