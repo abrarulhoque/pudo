@@ -374,6 +374,12 @@
 	function woo_pudo_modify_shipping_rates( $rates, $package ) {
 		$logger = pudo_get_logger();
 		
+		// Don't run in admin/editor unless this is a WooCommerce frontend AJAX request.
+		$is_wc_ajax = (defined('DOING_AJAX') && DOING_AJAX && isset($_REQUEST['wc-ajax']));
+		if (is_admin() && ! $is_wc_ajax) {
+			return $rates;
+		}
+		
 		$is_user_logged_in = is_user_logged_in();
 		$user_id = get_current_user_id();
 		$is_checkout = is_checkout();
@@ -583,12 +589,46 @@
 			}
 		}
 
+		// Fast-path during final checkout submit to avoid network calls if we already have a selected point
+		$doing_checkout_submit = (defined('DOING_AJAX') && DOING_AJAX && isset($_REQUEST['wc-ajax']) && $_REQUEST['wc-ajax'] === 'checkout');
+		if ( $doing_checkout_submit && isset(WC()->session) ) {
+			$selected_point = WC()->session->get('pudo_selected_point');
+			$selected_rate  = WC()->session->get('pudo_selected_rate_id');
+
+			if ( is_array($selected_point) && ! empty($selected_rate) ) {
+				try {
+					$country_code = pudo_normalize_country_code( $selected_point['shipping_country'] );
+					$state_code   = pudo_normalize_state_code( $selected_point['shipping_state'], $country_code );
+
+					$dealer_meta = $selected_point;
+					$dealer_meta['shipping_country'] = $country_code;
+					$dealer_meta['shipping_state']   = $state_code;
+
+					$rate_cost  = ( isset($package['contents_cost']) && $package['contents_cost'] >= 99 ) ? 0 : 8.00;
+					$rate_label = 'PUDO (3-5 Business Days)';
+					$rate_obj   = new WC_Shipping_Rate( $selected_rate, $rate_label, $rate_cost, array(), 'pudopoint' );
+					$rate_obj->add_meta_data( 'description', serialize( $dealer_meta ) );
+
+					$rates[ $selected_rate ] = $rate_obj;
+					return $rates; // skip any network calls
+				} catch ( \Exception $e ) {
+					// fall back to normal path
+				}
+			}
+		}
+
 		return $rates;
 	}
 
 	// Add a higher priority hook to catch any missed shipping rate modifications
 	add_filter('woocommerce_package_rates', 'woo_pudo_ensure_shipping_rates', 100, 2);
 	function woo_pudo_ensure_shipping_rates($rates, $package) {
+		// Don't run in admin/editor unless this is a WooCommerce frontend AJAX request.
+		$is_wc_ajax = (defined('DOING_AJAX') && DOING_AJAX && isset($_REQUEST['wc-ajax']));
+		if (is_admin() && ! $is_wc_ajax) {
+			return $rates;
+		}
+		
 		if (!function_exists('pudo_get_logger')) {
 			require_once(dirname(dirname(__FILE__)) . '/api/pudo-logger.php');
 		}
@@ -1036,12 +1076,11 @@
 
 								// Force checkout refresh
 								add_action( 'wp_footer', function () {
-
-									echo `<script>
-                                              jQuery(function($) {
-                                                  $(document.body).trigger('update_checkout');
-                                              });
-                                          </script>`;
+									echo '<script>
+										jQuery(function($) {
+											$(document.body).trigger("update_checkout");
+										});
+									</script>';
 								} );
 							}
 						} catch ( Exception $e ) {
@@ -1177,25 +1216,34 @@
 			'is_cart' => pudo_is_cart_page()
 		]);
 		
-		// Always clear session cache for shipping calculations to ensure fresh data
+		// Smarter cache clearing – only wipe if postcode actually changed
 		if (isset(WC()->session)) {
-			WC()->session->set('pudo_points_cache', null);
+			$ship_pc = WC()->customer ? WC()->customer->get_shipping_postcode() : '';
+			$bill_pc = WC()->customer ? WC()->customer->get_billing_postcode() : '';
+			$new_pc  = $ship_pc ?: $bill_pc;
+
+			$current = WC()->session->get('pudo_points_cache');
+			if (empty($current) || (isset($current['postcode']) && $current['postcode'] !== $new_pc)) {
+				WC()->session->set('pudo_points_cache', null);
+			}
 		}
-		
+
 		$postcode = WC()->customer->get_shipping_postcode();
 		if (empty($postcode)) {
 			$postcode = WC()->customer->get_billing_postcode();
 		}
-		
+
 		if (!empty($postcode)) {
 			$logger->debug('PUDO: Triggered points update', [
 				'postcode' => $postcode,
 				'is_checkout' => is_checkout(),
 				'is_cart' => pudo_is_cart_page()
 			]);
-			
-			// Force recalculation to ensure PUDO points are displayed
-			WC()->cart->calculate_shipping();
+
+			// Force shipping recalculation if cart exists
+			if (isset(WC()->cart) && WC()->cart instanceof WC_Cart) {
+				WC()->cart->calculate_shipping();
+			}
 		} else {
 			$logger->debug('PUDO: No postcode available for update');
 		}
@@ -1226,30 +1274,44 @@
 	// Add early checkout hook for logged-in users
 	add_action('woocommerce_checkout_init', 'pudo_checkout_init_handler', 5);
 	function pudo_checkout_init_handler($checkout) {
-		if (!is_user_logged_in()) {
+		// Bail early when running inside WP admin/editor (except legitimate WC AJAX requests)
+		$is_wc_ajax = (defined('DOING_AJAX') && DOING_AJAX && isset($_REQUEST['wc-ajax']));
+		if (is_admin() && ! $is_wc_ajax) {
 			return;
 		}
-		
+
+		// Must be on the actual checkout (frontend or wc-ajax context)
+		if (! function_exists('is_checkout') || ! is_checkout()) {
+			return;
+		}
+
+		// Require logged-in customer (matches previous behaviour)
+		if (! is_user_logged_in()) {
+			return;
+		}
+
+		// Guard cart access – it can be null in many contexts
+		if (! isset(WC()->cart) || ! WC()->cart instanceof WC_Cart) {
+			return;
+		}
+
 		if (!function_exists('pudo_get_logger')) {
 			require_once(dirname(dirname(__FILE__)) . '/api/pudo-logger.php');
 		}
-		
 		$logger = pudo_get_logger();
-		$logger->debug('PUDO: Checkout init for logged in user');
-		
-		// Force recalculation
+		$logger->debug('PUDO: Checkout init for logged in user (frontend)');
+
+		// Safe to recalc now
 		WC()->cart->calculate_shipping();
-		
-		// Add a hidden field to trigger shipping refresh
+
+		// Inject hidden element + JS to trigger refresh on initial page load (frontend only)
 		add_action('woocommerce_checkout_before_customer_details', function() {
 			echo '<div style="display:none;" id="pudo-refresh-trigger" data-refresh="true"></div>';
 			echo '<script>
-				jQuery(function($) {
-					// Force shipping recalculation after page load for logged-in users
-					$(window).on("load", function() {
-						setTimeout(function() {
-							console.log("PUDO: Forcing checkout refresh for logged-in user");
-							$(document.body).trigger("update_checkout");
+				jQuery(function($){
+					$(window).on("load", function(){
+						setTimeout(function(){
+							try { $(document.body).trigger("update_checkout"); } catch(e){}
 						}, 1500);
 					});
 				});
@@ -1355,8 +1417,10 @@
 			$postcode = !empty($shipping_postcode) ? $shipping_postcode : $billing_postcode;
 			$logger->debug('PUDO: Add to cart - forcing shipping update with postcode', ['postcode' => $postcode]);
 			
-			// Force shipping recalculation
-			WC()->cart->calculate_shipping();
+			// Force shipping recalculation if cart exists
+			if (isset(WC()->cart) && WC()->cart instanceof WC_Cart) {
+				WC()->cart->calculate_shipping();
+			}
 		}
 		
 		// Add JavaScript to force update when returning to checkout
@@ -1700,6 +1764,12 @@
 		$point = @unserialize( $meta_data['description'] );
 		if ( ! is_array( $point ) ) {
 			return;
+		}
+
+		// Remember chosen PUDO for final submit so we don't re-hit SearchDealers
+		if ( WC()->session ) {
+			WC()->session->set( 'pudo_selected_point', $point );
+			WC()->session->set( 'pudo_selected_rate_id', $chosen );
 		}
 
 		// Save original shipping once

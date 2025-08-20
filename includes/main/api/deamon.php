@@ -41,7 +41,7 @@ function woo_pudo_make_request(
 				'Accept'       => 'application/json',
 			),
 			'body'      => wp_json_encode( $params ),
-			'timeout'   => 30,
+			'timeout'   => apply_filters('woo_pudo_api_timeout', 15),
 			'sslverify' =>  ! get_option( 'woo_pudo_disable_ssl_verify', false ),
 		)
 	);
@@ -127,11 +127,9 @@ function woo_pudo_search_dealers(
 	$params  = wp_parse_args( $params, $default_params );
 	$results = woo_pudo_make_request( '/SearchDealers', $params );
 
-	// Cache results only if valid
-	if (  ! is_wp_error( $results ) ) {
-		// Cache for 1 hour (3600 seconds)
-		set_transient( $cache_key, $results, 60 );
-	}
+	// Cache SearchDealers results (default 1 hour, filterable)
+	$ttl = apply_filters('woo_pudo_dealer_cache_ttl', HOUR_IN_SECONDS);
+	set_transient( $cache_key, $results, $ttl );
 
 	return $results;
 }
